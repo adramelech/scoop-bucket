@@ -1,0 +1,2 @@
+# Scoop is a Windows tool: text files are checked out with CRLF and stored with LF.
+* text=auto eol=crlf

@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Manifest tests
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Checkout bucket
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Two commits, so the tests can list the changed files
+          fetch-depth: 2
+          path: my_bucket
+      - name: Checkout Scoop
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ScoopInstaller/Scoop
+          path: scoop_core
+      - name: Install and cache test dependencies
+        uses: potatoqualitee/psmodulecache@9e4b63833c22c1768d648e115a9c849afdda22a5 # v6.3
+        with:
+          modules-to-cache: BuildHelpers, Pester
+          shell: ${{ matrix.shell }}
+      - name: Run tests
+        run: |
+          $env:SCOOP_HOME="$(Convert-Path '.\scoop_core')"
+          .\my_bucket\bin\test.ps1
+
+  install:
+    name: Install, persist, uninstall
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # ScoopInstaller/Install, pinned
+      SCOOP_INSTALLER_SHA: e983215f03f87e63e341337fe106fb5fc9c35bd1
+    steps:
+      - name: Checkout bucket
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Scoop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest "https://raw.githubusercontent.com/ScoopInstaller/Install/$env:SCOOP_INSTALLER_SHA/install.ps1" -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
+          & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\scoop\shims"
+      - name: Install every manifest and check it
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check($ok, $what) { if (-not $ok) { throw "FAILED: $what" } else { Write-Host "ok: $what" } }
+          foreach ($manifest in Get-ChildItem bucket -Filter *.json) {
+            $app = $manifest.BaseName
+            Write-Host "::group::$app"
+            $profileDir = Join-Path $env:APPDATA 'MyXterm'
+            $profileExisted = Test-Path $profileDir
+
+            scoop install $manifest.FullName
+            $prefix = scoop prefix $app
+            Check (Test-Path "$prefix\myxterm.exe") 'myxterm.exe is installed'
+            Check (Test-Path "$prefix\MyXterm.portable") 'the portable marker is next to it'
+            Check (Test-Path "$env:USERPROFILE\scoop\shims\myxterm.exe") 'the myxterm shim exists'
+            Check (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps\MyXterm.lnk") 'the Start menu shortcut exists'
+
+            $persist = "$env:USERPROFILE\scoop\persist\$app\data"
+            Check (Test-Path $persist -PathType Container) 'the persist data folder exists'
+            Check ((Get-Item "$prefix\data").LinkType -eq 'Junction') 'data is a junction into persist'
+
+            $out = (& "$prefix\myxterm.exe" --paths | Out-String)
+            Write-Host $out
+            Check ($out -match '(?m)^mode: portable\s*$') 'the app runs in portable mode'
+            Check ($out -notmatch '(?m)^read-only:') 'the data folder is writable'
+            Check ($out -match '(?m)^config: .*\\data\\') 'config resolves into data'
+            Check ($profileExisted -or -not (Test-Path $profileDir)) 'nothing was written to %APPDATA%\MyXterm'
+
+            # User data must survive uninstall + install (what an update does).
+            New-Item -ItemType Directory -Force "$persist\config" | Out-Null
+            Set-Content "$persist\config\ci-sentinel.txt" 'keep me'
+            scoop uninstall $app
+            Check (-not (Test-Path "$env:USERPROFILE\scoop\apps\$app")) 'uninstall removed the app'
+            Check (Test-Path "$persist\config\ci-sentinel.txt") 'data survived the uninstall'
+            scoop install $manifest.FullName
+            $prefix = scoop prefix $app
+            Check (Test-Path "$prefix\data\config\ci-sentinel.txt") 'data is back after reinstall'
+            scoop uninstall $app --purge
+            Check (-not (Test-Path $persist)) 'uninstall --purge removed the data'
+            Write-Host '::endgroup::'
+          }
