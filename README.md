@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/adramelech/scoop-bucket/actions/workflows/ci.yml/badge.svg)](https://github.com/adramelech/scoop-bucket/actions/workflows/ci.yml)
 
-[MyXterm](https://myxterm.org) is a free, open-source workstation for SSH, RDP, serial, SFTP and tunnels on Windows, macOS and Linux.
+[MyXterm](https://myxterm.org) is a free, open-source workstation for SSH, RDP, VNC, SFTP, FTP, S3, serial ports and tunnels on Windows, macOS and Linux.
 This is its [Scoop](https://scoop.sh) bucket for Windows (x86_64).
 
 ## Install
